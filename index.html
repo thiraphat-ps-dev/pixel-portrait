@@ -1,0 +1,708 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:">
+<title>Pixel Portrait: turn a photo into a pixel-art avatar</title>
+<meta name="description" content="Turn a photo into a pixel-art avatar in your browser: crop, pick a grid size and palette, dither, touch up pixels by hand, and export PNG or SVG. The photo never leaves your device.">
+<style>
+  :root {
+    color-scheme: light;
+    --page: #f6f6f4;
+    --surface-1: #ffffff;
+    --surface-2: #f1f1ee;
+    --border: #e3e3e0;
+    --text-primary: #191919;
+    --text-secondary: #666666;
+    --accent: #257de0;
+    --checker-a: #e9e9e6;
+    --checker-b: #f7f7f5;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --page: #111111;
+      --surface-1: #191919;
+      --surface-2: #222222;
+      --border: #2e2e2e;
+      --text-primary: #f2f2f2;
+      --text-secondary: #a3a3a3;
+      --accent: #5aa2f0;
+      --checker-a: #262626;
+      --checker-b: #1d1d1d;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--text-primary); font: 15px/1.5 var(--sans); }
+  main { max-width: 1040px; margin: 0 auto; padding: 40px 20px 80px; }
+  h1 { font-size: 30px; margin: 0 0 6px; letter-spacing: -.01em; }
+  h2 { font-size: 13px; margin: 0 0 8px; font-weight: 600; }
+  .lede { color: var(--text-secondary); margin: 0 0 22px; max-width: 64ch; }
+  .label { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--text-secondary); }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  button, select {
+    font: inherit; font-size: 14px; color: var(--text-primary); background: var(--surface-1);
+    border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; cursor: pointer; white-space: nowrap;
+  }
+  button:hover { background: var(--surface-2); }
+  button.primary { background: var(--text-primary); color: var(--page); border-color: var(--text-primary); }
+  button[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  button:disabled { opacity: .45; cursor: default; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  .drop { border: 1.5px dashed var(--border); border-radius: 12px; padding: 18px; text-align: center; background: var(--surface-1); margin-bottom: 18px; }
+  .drop.over { border-color: var(--accent); }
+  .drop p { margin: 0 0 10px; color: var(--text-secondary); font-size: 14px; }
+  .drop .row { justify-content: center; }
+  #status { font-size: 13px; color: var(--text-secondary); margin-top: 8px; min-height: 1.5em; }
+
+  .work { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 18px; align-items: start; }
+  .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+  .card + .card { margin-top: 14px; }
+  .side canvas { display: block; width: 100%; height: auto; border-radius: 8px; touch-action: none; cursor: grab; background: var(--surface-2); }
+  .side canvas:active { cursor: grabbing; }
+  .hint { font-size: 12px; color: var(--text-secondary); margin: 6px 0 0; }
+
+  .field { display: grid; grid-template-columns: 92px minmax(0, 1fr) 40px; gap: 8px; align-items: center; margin: 8px 0; font-size: 13px; }
+  .field label { color: var(--text-secondary); }
+  .field output { font: 12px var(--mono); color: var(--text-secondary); text-align: right; }
+  .field select { padding: 4px 8px; font-size: 13px; grid-column: span 2; }
+  input[type="range"] { width: 100%; accent-color: var(--accent); }
+
+  .stage { display: grid; place-items: center; padding: 14px; }
+  .canvasWrap {
+    width: min(100%, 560px); aspect-ratio: 1; border-radius: 8px; overflow: hidden;
+    background: repeating-conic-gradient(var(--checker-a) 0 25%, var(--checker-b) 0 50%) 0 0 / 16px 16px;
+  }
+  #out { display: block; width: 100%; height: 100%; image-rendering: pixelated; touch-action: none; cursor: crosshair; }
+  .tools { justify-content: space-between; margin-bottom: 10px; width: min(100%, 560px); }
+  .tools button { padding: 5px 10px; font-size: 13px; }
+  .swatches { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10px; width: min(100%, 560px); align-items: center; }
+  .sw {
+    width: 26px; height: 26px; border-radius: 6px; padding: 0; border: 1px solid var(--border);
+    background-clip: padding-box;
+  }
+  .sw[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--page), 0 0 0 4px var(--accent); }
+  .sw.clear { background: repeating-conic-gradient(var(--checker-a) 0 25%, var(--checker-b) 0 50%) 0 0 / 8px 8px; }
+  .addColor { position: relative; width: 26px; height: 26px; border: 1px dashed var(--border); border-radius: 6px; display: grid; place-items: center; font-size: 16px; color: var(--text-secondary); cursor: pointer; }
+  .addColor input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+  .export { justify-content: flex-end; margin-top: 12px; width: min(100%, 560px); }
+  .edit-row { justify-content: space-between; flex-wrap: nowrap; }
+  .edits { font-size: 12px; color: var(--text-secondary); }
+  .empty { color: var(--text-secondary); text-align: center; padding: 60px 0; font-size: 14px; }
+  footer { margin-top: 40px; color: var(--text-secondary); font-size: 13px; }
+  footer a { color: inherit; }
+  @media (max-width: 760px) { .work { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Pixel Portrait</h1>
+  <p class="lede">Turn a photo into a pixel-art avatar. Crop it, choose a grid and a palette, dither, then fix the pixels that matter by hand. The photo never leaves this tab.</p>
+
+  <div class="drop" id="drop">
+    <p>Drop a photo here, paste one, or choose a file.</p>
+    <div class="row">
+      <button class="primary" id="open" type="button">Choose photo…</button>
+      <button id="sample" type="button">Use a sample</button>
+      <input type="file" id="file" accept="image/*" hidden>
+    </div>
+    <div id="status" role="status" aria-live="polite"></div>
+  </div>
+
+  <div class="work" id="work" hidden>
+    <div class="side">
+      <div class="card">
+        <h2>Crop</h2>
+        <canvas id="src" width="600" height="600" aria-label="Source photo. Drag to move the crop square."></canvas>
+        <div class="field"><label for="zoom">Zoom</label><input type="range" id="zoom" min="1" max="4" step="0.01" value="1"><output id="zoomOut">1.0×</output></div>
+        <p class="hint">Drag the photo to move the square. The wheel zooms too.</p>
+      </div>
+      <div class="card">
+        <h2>Pixels</h2>
+        <div class="field"><label for="size">Grid</label><select id="size">
+          <option value="16">16 × 16</option><option value="24">24 × 24</option><option value="32" selected>32 × 32</option><option value="48">48 × 48</option><option value="64">64 × 64</option>
+        </select></div>
+        <div class="field"><label for="palette">Palette</label><select id="palette"></select></div>
+        <div class="field" id="countRow"><label for="count">Colors</label><input type="range" id="count" min="2" max="24" value="12"><output id="countOut">12</output></div>
+        <div class="field"><label for="dither">Dither</label><select id="dither">
+          <option value="none" selected>None</option><option value="bayer">Ordered (Bayer)</option><option value="fs">Error diffusion</option>
+        </select></div>
+        <div class="field"><label for="strength">Dither amount</label><input type="range" id="strength" min="0" max="1" step="0.05" value="0.4"><output id="strengthOut">40%</output></div>
+      </div>
+      <div class="card">
+        <h2>Adjust</h2>
+        <div class="field"><label for="brightness">Brightness</label><input type="range" id="brightness" min="-0.5" max="0.5" step="0.01" value="0"><output id="brightnessOut">0</output></div>
+        <div class="field"><label for="contrast">Contrast</label><input type="range" id="contrast" min="-0.5" max="1" step="0.01" value="0.1"><output id="contrastOut">0.1</output></div>
+        <div class="field"><label for="saturation">Saturation</label><input type="range" id="saturation" min="-1" max="1" step="0.01" value="0.15"><output id="saturationOut">0.15</output></div>
+        <div class="field"><label for="sharpen">Sharpen</label><input type="range" id="sharpen" min="0" max="2" step="0.05" value="0.8"><output id="sharpenOut">0.80</output></div>
+        <p class="hint">Sharpen brings back thin lines such as eyes and glasses that blur away at small sizes.</p>
+      </div>
+    </div>
+
+    <div class="card stage">
+      <div class="row tools">
+        <div class="row" role="group" aria-label="Tools">
+          <button type="button" data-tool="pencil" aria-pressed="true" title="Pencil (P)">Pencil</button>
+          <button type="button" data-tool="fill" aria-pressed="false" title="Fill (F)">Fill</button>
+          <button type="button" data-tool="picker" aria-pressed="false" title="Pick a color from the image (I)">Picker</button>
+        </div>
+        <div class="row">
+          <button type="button" id="undo" title="Undo (Ctrl+Z)" disabled>Undo</button>
+          <button type="button" id="redo" title="Redo (Ctrl+Shift+Z)" disabled>Redo</button>
+          <button type="button" id="grid" aria-pressed="false" title="Show the grid (G)">Grid</button>
+        </div>
+      </div>
+      <div class="canvasWrap"><canvas id="out" width="560" height="560" aria-label="Pixel portrait. Click or drag to paint with the selected color."></canvas></div>
+      <div class="swatches" id="swatches" aria-label="Paint color"></div>
+      <div class="row export edit-row">
+        <span class="edits" id="edits">Click or drag on the image to paint. Edits stay when you change the palette or the adjustments.</span>
+        <button type="button" id="clearEdits" disabled>Clear hand edits</button>
+      </div>
+      <div class="row export">
+        <select id="scale" aria-label="Export size"></select>
+        <button class="primary" type="button" id="png">Download PNG</button>
+        <button type="button" id="svg">Download SVG</button>
+      </div>
+    </div>
+  </div>
+
+  <footer>The photo is read in this tab and goes nowhere: the page's Content-Security-Policy blocks every network request, and nothing is stored. <a href="https://github.com/thiraphat-ps-dev/pixel-portrait">Source</a></footer>
+</main>
+
+<script>
+/*core*/
+const PP = (() => {
+  'use strict';
+
+  // ---------- color spaces ----------
+  const toLin = (c) => { c /= 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+  const toSrgb = (c) => { const v = c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055; return Math.max(0, Math.min(255, Math.round(v * 255))); };
+  const LIN = new Float32Array(256).map((_, i) => toLin(i));
+
+  function linToOklab(r, g, b) {
+    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+    const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+    const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+    return [0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+            1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+            0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s];
+  }
+  function oklabToLin(L, a, b) {
+    const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+    const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+    const s = (L - 0.0894841775 * a - 1.2914855480 * b) ** 3;
+    return [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+           -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+           -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s];
+  }
+  const hexToRgb = (h) => { const n = parseInt(h.slice(1), 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; };
+  const rgbToHex = (r, g, b) => '#' + ((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1);
+  const hexToLab = (h) => { const [r, g, b] = hexToRgb(h); return linToOklab(LIN[r], LIN[g], LIN[b]); };
+  const labToHex = (L, a, b) => { const [r, g, bl] = oklabToLin(L, a, b); return rgbToHex(toSrgb(r), toSrgb(g), toSrgb(bl)); };
+
+  // ---------- photo → n×n cells ----------
+  // Area-average every source pixel inside each cell, in linear light, so a 1000px photo
+  // shrinks without the aliasing a single nearest sample would give.
+  // Returns Float32Array of [L, a, b, alpha] per cell.
+  function sample(img, crop, n) {
+    const { data, width, height } = img;
+    const out = new Float32Array(n * n * 4);
+    const step = crop.size / n;
+    for (let cy = 0; cy < n; cy++) {
+      const y0 = crop.y + cy * step, y1 = y0 + step;
+      for (let cx = 0; cx < n; cx++) {
+        const x0 = crop.x + cx * step, x1 = x0 + step;
+        let r = 0, g = 0, b = 0, a = 0, w = 0;
+        const ys = Math.max(0, Math.floor(y0)), ye = Math.min(height, Math.ceil(y1));
+        const xs = Math.max(0, Math.floor(x0)), xe = Math.min(width, Math.ceil(x1));
+        for (let y = ys; y < ye; y++) {
+          const wy = Math.min(y + 1, y1) - Math.max(y, y0);
+          for (let x = xs; x < xe; x++) {
+            const wx = Math.min(x + 1, x1) - Math.max(x, x0);
+            const k = (y * width + x) * 4, alpha = data[k + 3] / 255, ww = wx * wy;
+            r += LIN[data[k]] * alpha * ww; g += LIN[data[k + 1]] * alpha * ww; b += LIN[data[k + 2]] * alpha * ww;
+            a += alpha * ww; w += ww;
+          }
+        }
+        const o = (cy * n + cx) * 4;
+        // Outside the photo counts as transparent.
+        const covered = w / (step * step);
+        if (a > 0) { const lab = linToOklab(r / a, g / a, b / a); out[o] = lab[0]; out[o + 1] = lab[1]; out[o + 2] = lab[2]; }
+        out[o + 3] = w ? (a / w) * covered : 0;
+      }
+    }
+    return out;
+  }
+
+  // Brightness and contrast move lightness around mid-grey; saturation scales chroma.
+  function adjust(cells, { brightness = 0, contrast = 0, saturation = 0 }) {
+    const out = new Float32Array(cells);
+    const c = 1 + contrast, s = 1 + saturation;
+    for (let i = 0; i < out.length; i += 4) {
+      out[i] = Math.max(0, Math.min(1, (out[i] - 0.5) * c + 0.5 + brightness));
+      out[i + 1] *= s; out[i + 2] *= s;
+    }
+    return out;
+  }
+
+  // Unsharp mask on lightness: thin dark lines such as eyes and glasses frames
+  // average away when a face shrinks to 32 cells; this pulls them back out.
+  function sharpen(cells, n, amount) {
+    if (!amount) return cells;
+    const out = new Float32Array(cells);
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+      const o = (y * n + x) * 4;
+      if (cells[o + 3] < 0.5) continue;
+      let sum = 0, w = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx, yy = y + dy;
+        if (xx < 0 || yy < 0 || xx >= n || yy >= n) continue;
+        const q = (yy * n + xx) * 4;
+        if (cells[q + 3] < 0.5) continue;
+        const k = dx && dy ? 1 : dx || dy ? 2 : 4;
+        sum += cells[q] * k; w += k;
+      }
+      out[o] = Math.max(0, Math.min(1, cells[o] + amount * (cells[o] - sum / w)));
+    }
+    return out;
+  }
+
+  // ---------- palette from the photo: k-means in Oklab ----------
+  function rng(seed) { return () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; }; }
+  function autoPalette(cells, k) {
+    const pts = [];
+    for (let i = 0; i < cells.length; i += 4) if (cells[i + 3] >= 0.5) pts.push([cells[i], cells[i + 1], cells[i + 2]]);
+    if (!pts.length) return [];
+    k = Math.min(k, pts.length);
+    const rand = rng(12345);
+    const d2 = (p, q) => (p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2 + (p[2] - q[2]) ** 2;
+    // k-means++ seeding: each next centre is far from the ones chosen so far.
+    const cs = [pts[Math.floor(rand() * pts.length)].slice()];
+    const dist = pts.map((p) => d2(p, cs[0]));
+    while (cs.length < k) {
+      const total = dist.reduce((s, v) => s + v, 0);
+      if (total === 0) break;
+      let r = rand() * total, i = 0;
+      while (r > dist[i] && i < pts.length - 1) r -= dist[i++];
+      cs.push(pts[i].slice());
+      pts.forEach((p, j) => { dist[j] = Math.min(dist[j], d2(p, cs[cs.length - 1])); });
+    }
+    const assign = new Int32Array(pts.length);
+    for (let iter = 0; iter < 24; iter++) {
+      let moved = 0;
+      pts.forEach((p, j) => {
+        let best = 0, bd = Infinity;
+        cs.forEach((c, ci) => { const d = d2(p, c); if (d < bd) { bd = d; best = ci; } });
+        if (assign[j] !== best) { assign[j] = best; moved++; }
+      });
+      const sum = cs.map(() => [0, 0, 0, 0]);
+      pts.forEach((p, j) => { const s = sum[assign[j]]; s[0] += p[0]; s[1] += p[1]; s[2] += p[2]; s[3]++; });
+      sum.forEach((s, ci) => { if (s[3]) cs[ci] = [s[0] / s[3], s[1] / s[3], s[2] / s[3]]; });
+      if (!moved && iter) break;
+    }
+    const used = new Set(assign);
+    return cs.filter((_, i) => used.has(i)).map((c) => labToHex(c[0], c[1], c[2]))
+      .filter((h, i, all) => all.indexOf(h) === i)
+      .sort((x, y) => hexToLab(x)[0] - hexToLab(y)[0]);
+  }
+
+  // ---------- cells → palette indices ----------
+  const BAYER4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map((v) => (v + 0.5) / 16 - 0.5);
+
+  // -1 marks a transparent cell.
+  function quantize(cells, n, palette, { dither = 'none', strength = 0.5 } = {}) {
+    const pal = palette.map(hexToLab);
+    const idx = new Int16Array(n * n).fill(-1);
+    if (!pal.length) return idx;
+    const nearest = (L, a, b) => {
+      let best = 0, bd = Infinity;
+      for (let i = 0; i < pal.length; i++) {
+        const p = pal[i], d = (L - p[0]) ** 2 + (a - p[1]) ** 2 + (b - p[2]) ** 2;
+        if (d < bd) { bd = d; best = i; }
+      }
+      return best;
+    };
+    // How far apart neighbouring palette colours are in lightness sets the size of a dither step.
+    const Ls = pal.map((p) => p[0]).sort((x, y) => x - y);
+    let gap = 0; for (let i = 1; i < Ls.length; i++) gap += Ls[i] - Ls[i - 1];
+    const spread = (Ls.length > 1 ? gap / (Ls.length - 1) : 0.2) * 1.6;
+
+    const work = dither === 'fs' ? new Float32Array(cells) : cells;
+    for (let y = 0; y < n; y++) {
+      const ltr = y % 2 === 0; // serpentine for error diffusion
+      for (let i = 0; i < n; i++) {
+        const x = dither === 'fs' && !ltr ? n - 1 - i : i;
+        const o = (y * n + x) * 4;
+        if (work[o + 3] < 0.5) continue;
+        let L = work[o], a = work[o + 1], b = work[o + 2];
+        if (dither === 'bayer') L += BAYER4[(y & 3) * 4 + (x & 3)] * spread * strength;
+        const k = nearest(L, a, b);
+        idx[y * n + x] = k;
+        if (dither === 'fs' && strength > 0) {
+          const e = [(L - pal[k][0]) * strength, (a - pal[k][1]) * strength, (b - pal[k][2]) * strength];
+          const dir = ltr ? 1 : -1;
+          const push = (dx, dy, w) => {
+            const xx = x + dx * dir, yy = y + dy;
+            if (xx < 0 || xx >= n || yy >= n) return;
+            const q = (yy * n + xx) * 4;
+            if (work[q + 3] < 0.5) return;
+            work[q] += e[0] * w; work[q + 1] += e[1] * w; work[q + 2] += e[2] * w;
+          };
+          push(1, 0, 7 / 16); push(-1, 1, 3 / 16); push(0, 1, 5 / 16); push(1, 1, 1 / 16);
+        }
+      }
+    }
+    return idx;
+  }
+
+  // ---------- final pixels: generated colours with hand edits on top ----------
+  // edits: Map<cellIndex, '#rrggbb' | null>, null meaning erased to transparent.
+  function compose(idx, palette, edits) {
+    const out = new Array(idx.length);
+    for (let i = 0; i < idx.length; i++) out[i] = edits && edits.has(i) ? edits.get(i) : idx[i] < 0 ? null : palette[idx[i]];
+    return out;
+  }
+
+  // 4-connected flood fill over the final colours.
+  function fillRegion(pixels, n, start) {
+    const target = pixels[start], seen = new Uint8Array(n * n), stack = [start], region = [];
+    while (stack.length) {
+      const i = stack.pop();
+      if (seen[i] || pixels[i] !== target) continue;
+      seen[i] = 1; region.push(i);
+      const x = i % n, y = (i - x) / n;
+      if (x > 0) stack.push(i - 1); if (x < n - 1) stack.push(i + 1);
+      if (y > 0) stack.push(i - n); if (y < n - 1) stack.push(i + n);
+    }
+    return region;
+  }
+
+  // One <rect> per horizontal run of the same colour.
+  function toSvg(pixels, n, size = n * 16) {
+    const runs = [];
+    for (let y = 0; y < n; y++) {
+      let x = 0;
+      while (x < n) {
+        const c = pixels[y * n + x];
+        let e = x + 1;
+        while (e < n && pixels[y * n + e] === c) e++;
+        if (c) runs.push(`<rect x="${x}" y="${y}" width="${e - x}" height="1" fill="${c}"/>`);
+        x = e;
+      }
+    }
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n} ${n}" width="${size}" height="${size}" shape-rendering="crispEdges">\n${runs.join('\n')}\n</svg>\n`;
+  }
+
+  const PALETTES = {
+    'night-city': { name: 'Night city', colors: ['#17143a', '#2a2350', '#33296a', '#4a4080', '#5a4a8a', '#3a5a8a', '#8a8aa8', '#8fd3ff', '#cfd8ff', '#e8eefc', '#ffffff', '#e8b030', '#ffd27a', '#fff2c0', '#ff5a5a'] },
+    warm: { name: 'Warm 8', colors: ['#1a1423', '#3d2a3f', '#7a3b4a', '#c0644f', '#e8a36a', '#f5d6a8', '#6a8caf', '#f7f3ea'] },
+    green: { name: 'Green 4', colors: ['#0e2a1a', '#2f5a34', '#7fa65a', '#d6e8a8'] },
+    gray: { name: 'Grey 4', colors: ['#141414', '#5a5a5a', '#a8a8a8', '#f0f0f0'] },
+    mono: { name: 'Black and white', colors: ['#111111', '#f4f4f4'] },
+  };
+
+  return { sample, adjust, sharpen, autoPalette, quantize, compose, fillRegion, toSvg, hexToLab, labToHex, PALETTES };
+})();
+/*endcore*/
+
+(() => {
+  'use strict';
+  if (typeof document === 'undefined') return;
+  const $ = (id) => document.getElementById(id);
+  const WORK_MAX = 1024; // photos are shrunk to this before sampling
+
+  const S = {
+    img: null,            // ImageData of the working copy
+    crop: null,           // { x, y, size } in working-copy pixels
+    cells: null,          // sampled cells for the current crop and grid
+    palette: [], idx: null, pixels: null,
+    edits: new Map(), undo: [], redo: [],
+    tool: 'pencil', color: null, grid: false,
+  };
+
+  // ---------- controls ----------
+  for (const [key, p] of Object.entries(PP.PALETTES)) $('palette').add(new Option(p.name, key));
+  $('palette').add(new Option('From the photo', 'auto'), 0);
+  $('palette').value = 'auto';
+  $('strength').disabled = true;
+  for (const px of [256, 512, 1024]) $('scale').add(new Option(`${px} px`, px));
+  $('scale').value = '512';
+
+  const outputs = { zoom: (v) => (+v).toFixed(1) + '×', count: (v) => v, strength: (v) => Math.round(v * 100) + '%', brightness: (v) => (+v).toFixed(2), contrast: (v) => (+v).toFixed(2), saturation: (v) => (+v).toFixed(2), sharpen: (v) => (+v).toFixed(2) };
+  for (const id of Object.keys(outputs)) {
+    $(id).addEventListener('input', () => {
+      $(id + 'Out').textContent = outputs[id]($(id).value);
+      if (id === 'zoom') { setZoom(+$(id).value); return; }
+      if (['brightness', 'contrast', 'saturation', 'sharpen'].includes(id)) resample(); else regenerate();
+    });
+  }
+  $('size').addEventListener('change', () => {
+    if (S.edits.size && !confirm('Changing the grid clears your hand edits. Continue?')) { $('size').value = String(S.n); return; }
+    S.edits.clear(); S.undo = []; S.redo = []; resample();
+  });
+  $('palette').addEventListener('change', () => { $('countRow').hidden = $('palette').value !== 'auto'; S.color = null; regenerate(); });
+  $('dither').addEventListener('change', () => { $('strength').disabled = $('dither').value === 'none'; regenerate(); });
+
+  // ---------- loading ----------
+  async function loadBlob(blob, label) {
+    try {
+      const bmp = await createImageBitmap(blob);
+      useBitmap(bmp, label);
+    } catch (e) {
+      status('That file could not be read as an image.');
+    }
+  }
+  function useBitmap(bmp, label) {
+    const k = Math.min(1, WORK_MAX / Math.max(bmp.width, bmp.height));
+    const w = Math.max(1, Math.round(bmp.width * k)), h = Math.max(1, Math.round(bmp.height * k));
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    const g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(bmp, 0, 0, w, h);
+    S.img = g.getImageData(0, 0, w, h);
+    S.srcCanvas = c;
+    S.edits.clear(); S.undo = []; S.redo = [];
+    const size = Math.min(w, h);
+    S.crop = { x: (w - size) / 2, y: (h - size) / 2, size };
+    $('zoom').value = '1'; $('zoomOut').textContent = '1.0×';
+    $('work').hidden = false;
+    status(`${label}: ${bmp.width} × ${bmp.height}.`);
+    drawSource(); resample();
+  }
+  const status = (t) => { $('status').textContent = t; };
+
+  $('open').addEventListener('click', () => { $('file').value = ''; $('file').click(); });
+  $('file').addEventListener('change', () => { const f = $('file').files[0]; if (f) loadBlob(f, f.name); });
+  const drop = $('drop');
+  for (const ev of ['dragenter', 'dragover']) document.addEventListener(ev, (e) => { if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) { e.preventDefault(); drop.classList.add('over'); } });
+  document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) drop.classList.remove('over'); });
+  document.addEventListener('drop', (e) => {
+    drop.classList.remove('over');
+    const f = [...(e.dataTransfer?.files || [])].find((x) => x.type.startsWith('image/'));
+    if (f) { e.preventDefault(); loadBlob(f, f.name); }
+  });
+  document.addEventListener('paste', (e) => {
+    const item = [...(e.clipboardData?.items || [])].find((x) => x.type.startsWith('image/'));
+    if (item) { e.preventDefault(); loadBlob(item.getAsFile(), 'Pasted image'); }
+  });
+  $('sample').addEventListener('click', () => { const c = sampleScene(); createImageBitmap(c).then((b) => useBitmap(b, 'Sample')); });
+
+  // A drawn figure, so the sample is nobody's photo.
+  function sampleScene() {
+    const c = document.createElement('canvas'); c.width = c.height = 640;
+    const g = c.getContext('2d');
+    const sky = g.createLinearGradient(0, 0, 0, 640); sky.addColorStop(0, '#1d2a5c'); sky.addColorStop(1, '#5b4a8f');
+    g.fillStyle = sky; g.fillRect(0, 0, 640, 640);
+    g.fillStyle = 'rgba(255, 220, 140, .85)'; g.beginPath(); g.arc(510, 130, 46, 0, Math.PI * 2); g.fill();
+    // shoulders and shirt
+    const shirt = g.createLinearGradient(0, 430, 0, 640); shirt.addColorStop(0, '#2fa58e'); shirt.addColorStop(1, '#1d6f61');
+    g.fillStyle = shirt; g.beginPath(); g.moveTo(110, 640); g.bezierCurveTo(120, 500, 200, 455, 320, 455); g.bezierCurveTo(440, 455, 520, 500, 530, 640); g.fill();
+    // neck
+    g.fillStyle = '#c98a62'; g.fillRect(285, 380, 70, 90);
+    g.fillStyle = 'rgba(0,0,0,.12)'; g.fillRect(285, 380, 70, 26);
+    // head
+    const skin = g.createRadialGradient(290, 260, 20, 320, 290, 140); skin.addColorStop(0, '#f0c39c'); skin.addColorStop(1, '#c98a62');
+    g.fillStyle = skin; g.beginPath(); g.ellipse(320, 285, 108, 128, 0, 0, Math.PI * 2); g.fill();
+    // hair
+    g.fillStyle = '#2a1d1a'; g.beginPath(); g.moveTo(205, 285); g.bezierCurveTo(190, 150, 300, 120, 360, 140);
+    g.bezierCurveTo(440, 150, 455, 230, 432, 290); g.bezierCurveTo(420, 220, 380, 200, 330, 205); g.bezierCurveTo(280, 210, 240, 225, 222, 300); g.closePath(); g.fill();
+    // ears, eyes, brows, glasses, mouth
+    g.fillStyle = '#c98a62'; g.beginPath(); g.ellipse(212, 300, 16, 26, 0, 0, Math.PI * 2); g.ellipse(428, 300, 16, 26, 0, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#2a1d1a'; g.beginPath(); g.ellipse(278, 292, 10, 12, 0, 0, Math.PI * 2); g.ellipse(362, 292, 10, 12, 0, 0, Math.PI * 2); g.fill();
+    g.lineWidth = 8; g.strokeStyle = '#2a1d1a'; g.lineCap = 'round';
+    g.beginPath(); g.moveTo(256, 258); g.lineTo(300, 254); g.moveTo(340, 254); g.lineTo(384, 258); g.stroke();
+    g.lineWidth = 6; g.strokeStyle = '#151515';
+    g.beginPath(); g.roundRect(248, 268, 62, 48, 12); g.roundRect(330, 268, 62, 48, 12); g.moveTo(310, 288); g.lineTo(330, 288); g.stroke();
+    g.lineWidth = 6; g.strokeStyle = '#8a3b3b'; g.beginPath(); g.arc(320, 345, 30, 0.2 * Math.PI, 0.8 * Math.PI); g.stroke();
+    return c;
+  }
+
+  // ---------- crop ----------
+  const srcView = { scale: 1, ox: 0, oy: 0 };
+  function drawSource() {
+    const cv = $('src'), g = cv.getContext('2d'), { width: w, height: h } = S.img;
+    const k = Math.min(cv.width / w, cv.height / h);
+    srcView.scale = k; srcView.ox = (cv.width - w * k) / 2; srcView.oy = (cv.height - h * k) / 2;
+    g.clearRect(0, 0, cv.width, cv.height);
+    g.drawImage(S.srcCanvas, srcView.ox, srcView.oy, w * k, h * k);
+    const { x, y, size } = S.crop;
+    g.save();
+    g.fillStyle = 'rgba(0,0,0,.5)';
+    g.beginPath(); g.rect(0, 0, cv.width, cv.height);
+    g.rect(srcView.ox + x * k, srcView.oy + y * k, size * k, size * k);
+    g.fill('evenodd');
+    g.strokeStyle = '#fff'; g.lineWidth = 2; g.strokeRect(srcView.ox + x * k + 1, srcView.oy + y * k + 1, size * k - 2, size * k - 2);
+    g.restore();
+  }
+  function clampCrop() {
+    const { width: w, height: h } = S.img, c = S.crop;
+    c.x = Math.max(Math.min(0, w - c.size), Math.min(Math.max(0, w - c.size), c.x));
+    c.y = Math.max(Math.min(0, h - c.size), Math.min(Math.max(0, h - c.size), c.y));
+  }
+  function setZoom(z) {
+    const c = S.crop, cx = c.x + c.size / 2, cy = c.y + c.size / 2;
+    c.size = Math.min(S.img.width, S.img.height) / z;
+    c.x = cx - c.size / 2; c.y = cy - c.size / 2;
+    clampCrop(); drawSource(); resample();
+  }
+  {
+    const cv = $('src'); let drag = null;
+    const toCanvas = (e) => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * cv.width / r.width, (e.clientY - r.top) * cv.height / r.height]; };
+    cv.addEventListener('pointerdown', (e) => { if (!S.img) return; try { cv.setPointerCapture(e.pointerId); } catch (_) { /* pointer already gone */ } drag = { p: toCanvas(e), x: S.crop.x, y: S.crop.y }; });
+    cv.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const [px, py] = toCanvas(e);
+      S.crop.x = drag.x + (px - drag.p[0]) / srcView.scale; S.crop.y = drag.y + (py - drag.p[1]) / srcView.scale;
+      clampCrop(); drawSource(); scheduleResample();
+    });
+    cv.addEventListener('pointerup', () => { drag = null; });
+    cv.addEventListener('pointercancel', () => { drag = null; });
+    cv.addEventListener('wheel', (e) => {
+      if (!S.img) return; e.preventDefault();
+      const z = Math.max(1, Math.min(4, +$('zoom').value * (e.deltaY < 0 ? 1.08 : 1 / 1.08)));
+      $('zoom').value = String(z); $('zoomOut').textContent = z.toFixed(1) + '×'; setZoom(z);
+    }, { passive: false });
+  }
+  let raf = 0;
+  const scheduleResample = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(resample); };
+
+  // ---------- pipeline ----------
+  function resample() {
+    if (!S.img) return;
+    S.n = +$('size').value;
+    const raw = PP.sample(S.img, S.crop, S.n);
+    S.cells = PP.sharpen(PP.adjust(raw, { brightness: +$('brightness').value, contrast: +$('contrast').value, saturation: +$('saturation').value }), S.n, +$('sharpen').value);
+    regenerate();
+  }
+  function regenerate() {
+    if (!S.cells) return;
+    const key = $('palette').value;
+    S.palette = key === 'auto' ? PP.autoPalette(S.cells, +$('count').value) : PP.PALETTES[key].colors.slice();
+    S.idx = PP.quantize(S.cells, S.n, S.palette, { dither: $('dither').value, strength: +$('strength').value });
+    if (S.color === null || (S.color && !S.palette.includes(S.color) && !S.custom?.includes(S.color))) S.color = S.palette[S.palette.length - 1] ?? null;
+    redraw(); swatches();
+  }
+  function redraw() {
+    S.pixels = PP.compose(S.idx, S.palette, S.edits);
+    const cv = $('out'), g = cv.getContext('2d'), n = S.n, cell = cv.width / n;
+    g.clearRect(0, 0, cv.width, cv.height);
+    for (let i = 0; i < n * n; i++) {
+      const c = S.pixels[i]; if (!c) continue;
+      const x = i % n, y = (i - x) / n;
+      g.fillStyle = c;
+      g.fillRect(Math.floor(x * cell), Math.floor(y * cell), Math.ceil((x + 1) * cell) - Math.floor(x * cell), Math.ceil((y + 1) * cell) - Math.floor(y * cell));
+    }
+    if (S.grid) {
+      g.strokeStyle = 'rgba(128,128,128,.35)'; g.lineWidth = 1; g.beginPath();
+      for (let k = 1; k < n; k++) { const p = Math.round(k * cell) + 0.5; g.moveTo(p, 0); g.lineTo(p, cv.height); g.moveTo(0, p); g.lineTo(cv.width, p); }
+      g.stroke();
+    }
+    $('edits').textContent = S.edits.size ? `${S.edits.size} ${S.edits.size === 1 ? 'pixel' : 'pixels'} edited by hand.` : 'Click or drag on the image to paint. Edits stay when you change the palette or the adjustments.';
+    $('clearEdits').disabled = !S.edits.size;
+    $('undo').disabled = !S.undo.length; $('redo').disabled = !S.redo.length;
+  }
+
+  // ---------- swatches ----------
+  S.custom = [];
+  function swatches() {
+    const box = $('swatches'); box.textContent = '';
+    const colors = [...S.palette, ...S.custom.filter((c) => !S.palette.includes(c))];
+    for (const c of colors) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'sw'; b.style.background = c; b.title = c; b.setAttribute('aria-label', `Paint with ${c}`);
+      b.setAttribute('aria-pressed', String(S.color === c));
+      b.addEventListener('click', () => { S.color = c; if (S.tool === 'picker') setTool('pencil'); swatches(); });
+      box.append(b);
+    }
+    const er = document.createElement('button');
+    er.type = 'button'; er.className = 'sw clear'; er.title = 'Transparent (erase)'; er.setAttribute('aria-label', 'Paint transparent');
+    er.setAttribute('aria-pressed', String(S.color === null));
+    er.addEventListener('click', () => { S.color = null; if (S.tool === 'picker') setTool('pencil'); swatches(); });
+    box.append(er);
+    const add = document.createElement('label');
+    add.className = 'addColor'; add.title = 'Add a color'; add.textContent = '+';
+    const input = document.createElement('input'); input.type = 'color'; input.value = S.color || '#ffffff'; input.setAttribute('aria-label', 'Add a color');
+    input.addEventListener('change', () => { const c = input.value.toLowerCase(); if (!S.custom.includes(c)) S.custom.push(c); S.color = c; swatches(); });
+    add.append(input); box.append(add);
+  }
+
+  // ---------- painting ----------
+  function setTool(t) { S.tool = t; document.querySelectorAll('[data-tool]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.tool === t))); }
+  document.querySelectorAll('[data-tool]').forEach((b) => b.addEventListener('click', () => setTool(b.dataset.tool)));
+  const snapshot = () => { S.undo.push(new Map(S.edits)); if (S.undo.length > 100) S.undo.shift(); S.redo = []; };
+  // An edit equal to the generated colour is dropped, so the count only shows real changes.
+  function setPixel(i, color) {
+    const gen = S.idx[i] < 0 ? null : S.palette[S.idx[i]];
+    if (color === gen) S.edits.delete(i); else S.edits.set(i, color);
+  }
+  {
+    const cv = $('out'); let painting = false, last = -1;
+    const cellAt = (e) => {
+      const r = cv.getBoundingClientRect(), n = S.n;
+      const x = Math.floor((e.clientX - r.left) / r.width * n), y = Math.floor((e.clientY - r.top) / r.height * n);
+      return x < 0 || y < 0 || x >= n || y >= n ? -1 : y * n + x;
+    };
+    // Fill the cells between two pointer samples so a fast stroke has no gaps.
+    const line = (a, b) => {
+      const n = S.n, ax = a % n, ay = (a - ax) / n, bx = b % n, by = (b - bx) / n;
+      const steps = Math.max(Math.abs(bx - ax), Math.abs(by - ay));
+      for (let s = 0; s <= steps; s++) { const t = steps ? s / steps : 0; setPixel(Math.round(ay + (by - ay) * t) * n + Math.round(ax + (bx - ax) * t), S.color); }
+    };
+    cv.addEventListener('pointerdown', (e) => {
+      if (!S.pixels) return;
+      const i = cellAt(e); if (i < 0) return;
+      if (S.tool === 'picker') { S.color = S.pixels[i]; if (S.color && !S.palette.includes(S.color) && !S.custom.includes(S.color)) S.custom.push(S.color); setTool('pencil'); swatches(); return; }
+      snapshot();
+      if (S.tool === 'fill') { PP.fillRegion(S.pixels, S.n, i).forEach((k) => setPixel(k, S.color)); redraw(); return; }
+      painting = true; last = i; try { cv.setPointerCapture(e.pointerId); } catch (_) { /* pointer already gone */ } setPixel(i, S.color); redraw();
+    });
+    cv.addEventListener('pointermove', (e) => {
+      if (!painting) return;
+      const i = cellAt(e); if (i < 0 || i === last) return;
+      line(last, i); last = i; redraw();
+    });
+    const stop = () => { painting = false; last = -1; };
+    cv.addEventListener('pointerup', stop); cv.addEventListener('pointercancel', stop);
+  }
+  function undo() { if (!S.undo.length) return; S.redo.push(new Map(S.edits)); S.edits = S.undo.pop(); redraw(); }
+  function redo() { if (!S.redo.length) return; S.undo.push(new Map(S.edits)); S.edits = S.redo.pop(); redraw(); }
+  $('undo').addEventListener('click', undo);
+  $('redo').addEventListener('click', redo);
+  $('grid').addEventListener('click', () => { S.grid = !S.grid; $('grid').setAttribute('aria-pressed', String(S.grid)); redraw(); });
+  $('clearEdits').addEventListener('click', () => { snapshot(); S.edits.clear(); redraw(); });
+  document.addEventListener('keydown', (e) => {
+    if (!S.pixels || e.target.matches('input, select, textarea')) return;
+    const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+    if (mod && k === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
+    else if (mod && k === 'y') { e.preventDefault(); redo(); }
+    else if (!mod && k === 'p') setTool('pencil');
+    else if (!mod && k === 'f') setTool('fill');
+    else if (!mod && k === 'i') setTool('picker');
+    else if (!mod && k === 'g') $('grid').click();
+  });
+
+  // ---------- export ----------
+  function download(blob, name) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+  $('png').addEventListener('click', () => {
+    if (!S.pixels) return;
+    const n = S.n, size = +$('scale').value, cell = Math.max(1, Math.round(size / n));
+    const c = document.createElement('canvas'); c.width = c.height = n * cell;
+    const g = c.getContext('2d');
+    S.pixels.forEach((col, i) => { if (col) { g.fillStyle = col; g.fillRect((i % n) * cell, Math.floor(i / n) * cell, cell, cell); } });
+    c.toBlob((b) => download(b, `pixel-portrait-${n}x${n}.png`), 'image/png');
+  });
+  $('svg').addEventListener('click', () => {
+    if (!S.pixels) return;
+    download(new Blob([PP.toSvg(S.pixels, S.n, +$('scale').value)], { type: 'image/svg+xml' }), `pixel-portrait-${S.n}x${S.n}.svg`);
+  });
+})();
+</script>
+</body>
+</html>
