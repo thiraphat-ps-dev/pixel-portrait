@@ -2,6 +2,8 @@
 
 Turn a photo into a pixel-art avatar. Crop it, choose a grid and a palette, dither, then fix the pixels that matter by hand. The photo never leaves your browser.
 
+**Live:** https://thiraphat-ps-dev.github.io/pixel-portrait/
+
 One HTML file. No build step, no dependencies, no network requests.
 
 ## How it works
